@@ -15,8 +15,8 @@ SESSION_STRING = os.environ.get("SESSION_STRING", "")
 source_group = 'https://t.me/sel_msg'
 
 # Default Settings (Command ဖြင့် အချိန်မရွေး ပြောင်းလဲနိုင်သည်)
-DEFAULT_TARGET_GROUP = -1001234567890  # သင့် Target Group ID ထည့်ပါ (ဥပမာ -100...)
-DEFAULT_TARGET_TOPIC = None            # Topic ID ရှိလျှင် ဂဏန်းထည့်ပါ (မရှိလျှင် None)
+DEFAULT_TARGET_GROUP = -1001234567890
+DEFAULT_TARGET_TOPIC = None
 
 DEFAULT_TARGETS = {
     9053799099: "ကိုမေကိုပြန်လိုးသူ",
@@ -25,7 +25,7 @@ DEFAULT_TARGETS = {
 client = TelegramClient(StringSession(SESSION_STRING), API_ID, API_HASH)
 
 saved_messages = []
-message_queue = []  # တစ်ပတ်မပြည့်မချင်း စာမထပ်စေရန် Queue စနစ်
+message_queue = []
 
 # --- Database စနစ် ---
 conn = sqlite3.connect('targets.db')
@@ -96,7 +96,6 @@ def append_mention(text: str, user_id: int, display_name: str = "Member") -> str
     return f"{text}\n\n{mention}" if text else mention
 
 def get_next_message() -> str | None:
-    """စာသားအားလုံး တစ်ပတ်ပြည့် ကုန်သွားမှ အသစ်ပြန်မွှေပြီး ထုတ်ပေးသော Function"""
     global message_queue
     if not saved_messages:
         return None
@@ -116,11 +115,11 @@ async def load_source_messages():
         if cleaned_text:
             temp_list.append(cleaned_text)
     saved_messages = temp_list
-    message_queue = []  # အသစ်ပြန်စုပြီးတိုင်း Queue ကို Reset ချမည်
+    message_queue = []
     print(f"စုစုပေါင်း စာသား ({len(saved_messages)}) ကြောင်း ရရှိထားပါသည်။")
 
 # --- .sel Command များ ---
-@client.on(events.NewMessage(outgoing=True, pattern=r'^\.sel(add|del|list|reload|gp|info)(?:\s+(.*))?\$'))
+@client.on(events.NewMessage(outgoing=True, pattern=r'^\.sel(add|del|list|reload|gp|info)(?:\s+(.*))?$'))
 async def command_handler(event):
     cmd = event.pattern_match.group(1)
     args = (event.pattern_match.group(2) or "").strip()
@@ -155,3 +154,101 @@ async def command_handler(event):
         await event.edit(f"✅ စာရင်းထဲ ထည့်ပြီးပါပြီ:\nID: `{uid}`\nName: **{name}**")
 
     elif cmd == "del":
+        if not args.isdigit():
+            await event.edit("ဖျက်လိုသော ID ထည့်ပါ။ ဥပမာ - `.seldel 9053799099`")
+            return
+        uid = int(args)
+        if remove_target(uid):
+            await event.edit(f"🗑️ ID `{uid}` ကို စာရင်းမှ ဖျက်လိုက်ပါပြီ။")
+        else:
+            await event.edit(f"⚠️ ID `{uid}` ကို စာရင်းထဲတွင် မတွေ့ပါ။")
+
+    elif cmd == "list":
+        targets = get_all_targets()
+        if not targets:
+            await event.edit("လက်ရှိ စာရင်းထဲတွင် မည်သူမျှ မရှိသေးပါ။")
+            return
+        lines = ["📋 **လက်ရှိ စောင့်ကြည့်နေသော စာရင်း:**\n"]
+        for uid, name in targets.items():
+            lines.append(f"- `{uid}` : {name}")
+        await event.edit("\n".join(lines))
+
+    elif cmd == "info":
+        gp_id, tp_id = get_target_config()
+        targets = get_all_targets()
+        tp_display = f"`{tp_id}`" if tp_id else "All Topics"
+        await event.edit(
+            f"⚙️ **လက်ရှိ Settings အခြေအနေ**\n"
+            f"• Target Group: `{gp_id}`\n"
+            f"• Target Topic: {tp_display}\n"
+            f"• စောင့်ကြည့်နေသူ: `{len(targets)}` ဦး\n"
+            f"• ကျန်ရှိနေသော စာသား Queue: `{len(message_queue)} / {len(saved_messages)}` ကြောင်း"
+        )
+
+    elif cmd == "reload":
+        await event.edit("🔄 စာသားများကို ပြန်လည်ရယူနေပါသည်...")
+        await load_source_messages()
+        await event.edit(f"✅ စာသား ({len(saved_messages)}) ကြောင်း အသစ်ရယူပြီးပါပြီ။")
+
+# --- Target Group & Topic စောင့်ကြည့်ခြင်း ---
+@client.on(events.NewMessage())
+async def auto_reply_handler(event):
+    if event.out or not event.is_group:
+        return
+
+    target_gp, target_tp = get_target_config()
+    if not target_gp or event.chat_id != target_gp:
+        return
+
+    if target_tp is not None:
+        msg_topic_id = None
+        if event.reply_to:
+            if getattr(event.reply_to, 'forum_topic', False):
+                msg_topic_id = event.reply_to.reply_to_top_id or event.reply_to.reply_to_msg_id
+        if msg_topic_id is None:
+            msg_topic_id = 1
+
+        if msg_topic_id != target_tp:
+            return
+
+    targets = get_all_targets()
+    sender_id = event.sender_id
+    if sender_id not in targets or not saved_messages:
+        return
+
+    next_text = get_next_message()
+    if not next_text:
+        return
+
+    display_name = targets[sender_id]
+    final_text = append_mention(next_text, sender_id, display_name)
+
+    try:
+        await asyncio.sleep(2)
+        await event.reply(final_text, parse_mode='md')
+    except Exception as e:
+        print(f"Error: {e}")
+
+# --- Render Web Service အတွက် Dummy Web Server ---
+async def health_check(request):
+    return web.Response(text="Bot is running!")
+
+async def start_web_server():
+    app = web.Application()
+    app.router.add_get('/', health_check)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.environ.get("PORT", 10000))
+    site = web.TCPSite(runner, '0.0.0.0', port)
+    await site.start()
+    print(f"Web server started on port {port}")
+
+async def main():
+    await start_web_server()
+    await client.start()
+    await load_source_messages()
+    print("Userbot စတင် အလုပ်လုပ်နေပါပြီ...")
+    await client.run_until_disconnected()
+
+if __name__ == '__main__':
+    asyncio.run(main())
